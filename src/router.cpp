@@ -59,9 +59,9 @@ bool require_basic_auth(int client_socket, const HttpRequest& req) {
 
 }  // namespace
 
-void dispatch(int client_socket, const char* raw_request) {
+void dispatch(int client_socket, const char* raw_request, size_t raw_size) {
     HttpRequest req;
-    if (!HttpRequest::parse(raw_request, req)) {
+    if (!HttpRequest::parse(raw_request, raw_size, req)) {
         // Answer instead of dropping the connection: a well-formed
         // request line with an unsupported method gets a 405 (+ Allow);
         // anything malformed gets a 400. Bodies are static strings: no

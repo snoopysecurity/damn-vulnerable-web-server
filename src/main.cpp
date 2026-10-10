@@ -47,7 +47,7 @@ static int run_fuzz_mode() {
     }
 
     if (total_read > 0) {
-        dispatch(0, request);
+        dispatch(0, request, total_read);
     }
     return 0;
 }
@@ -147,7 +147,7 @@ int main(int argc, char* argv[]) {
                 close(client_socket);
                 return;
             }
-            dispatch(client_socket, request);
+            dispatch(client_socket, request, static_cast<size_t>(recv_result));
         });
     }
 

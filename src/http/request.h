@@ -7,10 +7,12 @@
 #define DVWS_HTTP_REQUEST_H
 
 #include <string>
+#include <cstddef>
 
 struct HttpRequest {
     // The raw request bytes as received on the socket. Not owned.
     const char* raw = nullptr;
+    size_t raw_size = 0;
 
     // Method as parsed from the request line.
     std::string method;
@@ -27,7 +29,7 @@ struct HttpRequest {
     // On failure, method holds the request-line token when the line was
     // well-formed but the method is unsupported (caller answers 405),
     // or "" when the line is malformed (caller answers 400).
-    static bool parse(const char* raw_request, HttpRequest& out);
+    static bool parse(const char* raw_request, size_t raw_size, HttpRequest& out);
 
     // Convenience helpers that just re-run the utility parsers over `raw`.
     std::string header(const std::string& name) const;

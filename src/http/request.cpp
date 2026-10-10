@@ -30,9 +30,10 @@ std::string extract_method_token(const char* raw) {
 
 }  // namespace
 
-bool HttpRequest::parse(const char* raw_request, HttpRequest& out) {
+bool HttpRequest::parse(const char* raw_request, size_t raw_size, HttpRequest& out) {
     if (raw_request == nullptr) return false;
     out.raw = raw_request;
+    out.raw_size = raw_size;
 
     char* request_copy = strdup(raw_request);
     int method_offset = 0;

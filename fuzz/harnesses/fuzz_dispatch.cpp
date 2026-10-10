@@ -45,7 +45,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     memcpy(buf, data, size);
     buf[size] = '\0';
 
-    dispatch(0, buf);
+    dispatch(0, buf, size);
 
     free(buf);
     return 0;

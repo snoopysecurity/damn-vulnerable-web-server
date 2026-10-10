@@ -98,6 +98,15 @@ void deploy_site(int client_socket, const HttpRequest& req) {
         return;
     }
     body_start += 4;  // Skip \r\n\r\n
+
+    const size_t body_offset = static_cast<size_t>(body_start - req.raw);
+    const size_t available_body = body_offset <= req.raw_size ? req.raw_size - body_offset : 0;
+    if (body_offset > req.raw_size || content_len > available_body) {
+        http::send_json(client_socket,
+                       "{\"status\": \"error\", \"message\": \"Incomplete request body.\"}",
+                       "", head_only);
+        return;
+    }
     
     // Allocate buffer for ZIP data
     char* zip_data = (char*)malloc(content_len);
@@ -108,10 +117,6 @@ void deploy_site(int client_socket, const HttpRequest& req) {
         return;
     }
     
-    // For simplicity: just copy from body_start
-    // The initial recv() in main.cpp reads up to 1023 bytes which includes headers + body.
-    // For small POSTs (< ~900 bytes total), the entire body is already in req.raw.
-    // For larger ones, this is vulnerable as-written but demonstrates the Zip Slip bug.
     memcpy(zip_data, body_start, content_len);
     
     // Build deployment directory path
@@ -156,18 +161,11 @@ void deploy_site(int client_socket, const HttpRequest& req) {
             continue;
         }
         
-        // VULNERABLE: Construct output path without sanitizing entry name
-        // Malicious ZIP entries like "../../index.html" will escape
-        // the deployment directory and write to arbitrary locations.
         char output_path[1024];
         snprintf(output_path, sizeof(output_path), "%s/%s", 
                  deploy_dir, filename);
         
         fprintf(stderr, "[deploy] Entry %d: '%s' -> '%s'\n", i, filename, output_path);
-        
-        // No canonicalization! No containment check! Classic Zip Slip.
-        // A filename like "../../etc/passwd" or "../../index.html"
-        // will be written to that exact path relative to deploy_dir.
         
         // Extract file data
         size_t uncompressed_size;

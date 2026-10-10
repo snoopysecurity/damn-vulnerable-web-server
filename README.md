@@ -1,7 +1,7 @@
 # Damn Vulnerable Web Server
 
 A tiny, deliberately-vulnerable HTTP web server written in C++. Every bug is intentional and documented
-in [`CHALLENGES.md`](CHALLENGES.md).
+in [`challenges/README.md`](challenges/README.md).
 
 ## Repository layout
 
@@ -51,7 +51,7 @@ cmake -DENABLE_ASAN=ON ..
 ## Server behaviour
 
 The server talks enough real HTTP to feel like a production front-end,
-while every intentional bug from [`CHALLENGES.md`](CHALLENGES.md) stays
+while every intentional bug from [`challenges/README.md`](challenges/README.md) stays
 byte-for-byte intact:
 
 - **Methods** — `GET`, `POST` and `HEAD` are served. Anything else gets
@@ -87,10 +87,8 @@ byte-for-byte intact:
 
 ## Play
 
-Start with [`CHALLENGES.md`](CHALLENGES.md) for a table of every bug,
-its endpoint, and its difficulty. Each row links to a hint card. When
-you're stuck, the full exploits follow each card in
-[`challenges/README.md`](challenges/README.md) (spoilers).
+Start with the [challenge table and cards](challenges/README.md) for each
+bug's endpoint and hints. The file also includes exploit details (spoilers).
 
 Quick tour of the non-broken surface:
 
@@ -116,7 +114,8 @@ python3 tests/exploit/run_all.py           # against the default build
 python3 tests/exploit/run_all.py --asan    # ASan build (see note)
 ```
 
-Expected output: `15/15 vulnerabilities still trigger.`
+Expected output: `15/15 checks passed.` The suite has 14 vulnerability
+regression tests and one receive-truncation liveness check.
 
 > Note: `--asan` only (re)builds when `build/damn_vulnerable_web_server`
 > is missing — it will not replace an existing default build. For a real
@@ -145,6 +144,6 @@ and per-bug "what a real server should do here" notes.
 
 ## Reporting unintended bugs
 
-If you find something that isn't listed in `CHALLENGES.md`, open an issue
+If you find something that isn't listed in `challenges/README.md`, open an issue
 tagged `unintended-bug`. Please do **not** open PRs that remove existing
 challenges.
