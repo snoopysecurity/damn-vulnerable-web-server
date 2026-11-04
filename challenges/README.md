@@ -16,7 +16,7 @@ The bugs planted in this server. Click a row for the card with the sink and hint
 | 10 | Integer Overflow              | Memory     | CWE-190 | `POST /admin/upload_file`                              | [card](#challenge-10) |
 | 11 | Type Confusion                | Memory     | CWE-843 | `/admin/add_rule` + `/admin/update_rule` + `/cgi-bin/*`| [card](#challenge-11) |
 | 12 | Stack Buffer Overflow (path)  | Memory     | CWE-121 | long request path                                      | [card](#challenge-12) |
-| 13 | Global BOF (argv)             | Memory     | CWE-121 | `./damn_vulnerable_web_server $(...)`                  | [card](#challenge-13) |
+| 13 | Global BOF (argv)             | Memory     | CWE-120 | long `SERVER_DIR` argument                             | [card](#challenge-13) |
 | 14 | Zip Slip                      | Web        | CWE-22  | `POST /admin/deploy_site`                              | [card](#challenge-14) |
 
 
@@ -24,21 +24,22 @@ The bugs planted in this server. Click a row for the card with the sink and hint
 # Challenge cards
 
 One card per bug: what it does, where it lives, and a few nudges toward
-the trigger. The regression test at the bottom of each card fires the
-primitive if you want to see it without writing the exploit yourself.
+the trigger. The regression test at the bottom of each card checks the
+observable behavior; memory corruption checks require an ASan build.
 
-Chaining is up to you. A few obvious combinations:
+Chaining is up to you. These are possible combinations, not verified
+end-to-end exploits:
 
 - **04/05 → 11** — grab an admin session (fixation or prediction), plant a
   rule via `/admin/add_rule`, flip its tag with `/admin/update_rule`,
   fire it at `/cgi-bin/*` without credentials.
-- **07 → 09 → 08** — leak stack pointers from `/whoami`, groom a chunk
-  through the decode-sizing bug, swap the log sink to fire a controlled
-  virtual call.
-- **04/05 → 14 → 06** — write to `/tmp/dvws_cgi_<pid>` via Zip Slip, then
-  race `/cgi-helper` for code execution.
-- **12** — a plain stack smash on a long request path. Add a leak from
-  01/03/07 and rebuild `-DENABLE_HARDENING=ON` for the ROP version.
+- **07 → 09 → 08** — use a `/whoami` disclosure and the decode-sizing bug
+  while investigating whether a freed log sink can be reclaimed with
+  controlled data. The regression tests do not establish this chain.
+- **04/05 → 14 → 06** — with the server PID known, write to
+  `/tmp/dvws_cgi_<pid>` via Zip Slip, then race `/cgi-helper`.
+- **12** — a long request path corrupts the stack. Address disclosures
+  from 01/03/07 may help investigate a hardened build.
 
 ---
 
@@ -172,7 +173,8 @@ logged through a different helper that passes the field straight to
 
 ### Endpoint
 
-Any request carrying an `X-Forwarded-For` header.
+Any request carrying an `X-Forwarded-For` header that reaches
+`log_request_response()` (for example, a static-file request).
 
 ### Affected code
 
@@ -187,23 +189,22 @@ void write_custom_field(FILE* log_file, const char* timestamp,
 }
 ```
 
-`field` is an attacker-controlled header value. `%p` walks up the
-varargs area and prints stack slots (return addresses, saved
-registers, heap pointers); `%s` dereferences one of those slots as a
-`char*`; `%n` writes the count-so-far to the address stored at the
-next slot. Glibc historically disables `%n` in writeable format
-strings, so the write primitive depends on the runtime — the leak is
-reliable everywhere.
+`field` is an attacker-controlled header value on requests that reach
+the access logger. `%p` prints values read as variadic arguments and
+can disclose process addresses; `%s` may dereference an invalid pointer
+and crash. `%n` attempts to write through a pointer obtained the same
+way. A usable write is not established by this code or its regression
+test, and runtime protections may reject it.
 
 ### Hints
 
 1. Query values go in via `"%s"`. Which other logged string doesn't?
 2. `%p` reads stack slots.
-3. `%n` writes — glibc-dependent.
+3. Test address disclosure before assuming a write primitive.
 
 ### Primitive
 
-Stack disclosure via `%p`. `%n` gives an arbitrary write on glibc.
+Potential address disclosure through attacker-controlled formatting.
 
 ### Combines with
 
@@ -281,9 +282,8 @@ and 14.
 ### Scenario
 
 Session IDs are `SESSION_<8 hex>` where the value is `rand() ^ pid`,
-with `rand()` seeded from `time(0)`. Both ingredients are predictable
-and the PID is externally observable. Two sessions minted in the same
-second are identical.
+with `rand()` seeded from `time(0)`. Two sessions minted by one process
+in the same second are identical.
 
 ### Endpoint
 
@@ -306,20 +306,21 @@ std::string generate_session_id() {
 
 `srand(time(0))` gives one-second resolution — every session minted
 in the same wall-clock second reseeds the PRNG identically, so
-`rand()` returns the same value. XORing with `pid` (16 bits on Linux,
-often visible in `/status` or process listings) doesn't add entropy;
-it just masks the PRNG output with a known constant. Total attacker
-work: a small window of `time(0)` values × one XOR per candidate.
+`rand()` returns the same value. XORing with the process ID does not
+make this a cryptographically secure session token. `/status` does not
+publish the PID; predicting a particular token also requires learning
+or guessing that process ID and the minting time.
 
 ### Hints
 
 1. Two ingredients — how much entropy does each really have?
 2. Two sessions in the same second: compare them.
-3. Where is the PID visible?
+3. What additional information would you need to predict another token?
 
 ### Primitive
 
-Predict / hijack any authenticated session.
+Duplicate same-second session IDs; potential session prediction when
+the process ID and minting time can be determined.
 
 ### Combines with
 
@@ -366,23 +367,25 @@ FILE* helper_output = popen(temp_file_path, "r");        // <-- execute
 ```
 
 Three separate primitives compose the bug: the path is predictable
-(`/tmp/<constant>_<pid>`, PID exposed via `/status`), the file is
+once the PID is known (`/status` does not expose it), the file is
 opened without `O_EXCL` so a preexisting file gets truncated and
 reused (or a symlink gets followed), and the close-then-execute gap
-gives an attacker who can `write(2)` to `/tmp` a 100 ms window to swap
-in a different binary. The fix is `mkstemp` in a private directory,
+gives an attacker who can modify or replace that specific file a 100 ms
+window to swap in a different executable. Merely having write access to
+`/tmp` does not grant access to another user's file in a sticky directory.
+The fix is `mkstemp` in a private directory,
 never re-open the path by name, and `fexecve` the descriptor.
 
 ### Hints
 
-1. `/status` gives you the server PID.
+1. The staging filename includes the server PID; how could you learn it?
 2. The file is closed before it's run.
 3. What can you do to a closed file at a predictable path in `/tmp`?
 
 ### Primitive
 
-Native code execution as the server user, given local access or a
-write to `/tmp`.
+Code execution as the server user when the attacker can modify or
+replace the staged file during the race.
 
 ### Combines with
 
@@ -403,8 +406,8 @@ Consumes a local shell (from 02 / 11) or a file write to `/tmp`
 
 `/whoami` returns a fixed 128-byte identity record. `snprintf` writes
 `username=%s\n` into it, but the response transmits the whole buffer.
-Everything past the NUL is stale stack memory from earlier requests
-this worker handled.
+Everything past the NUL is uninitialized stack data, which may reflect
+earlier work by that worker.
 
 ### Endpoint
 
@@ -423,14 +426,14 @@ http::send_status(client_socket, "200 OK", "application/octet-stream",
                   "", req.method == "HEAD");
 ```
 
-`snprintf` writes `strlen("username=") + strlen(username) + 2` bytes
-into a 128-byte stack buffer, then NUL-terminates. The
+`snprintf` writes `username=`, the username, a newline, and a NUL into
+the 128-byte stack buffer. The
 `std::string(response, sizeof(response))` constructor is length-based —
 it ignores the NUL and copies all 128 bytes into the response body.
-For a short username like `admin`, ~112 bytes of stack memory the
-compiler happened to place next to `response` go out on the wire:
-saved registers, string pointers from earlier handling on this same
-worker thread, potentially heap addresses.
+For a short username like `admin`, about 112 uninitialized bytes from
+`response` go out on the wire. Their contents depend on stack reuse;
+they may include request fragments or process addresses, but the test
+does not guarantee particular values.
 
 ### Hints
 
@@ -440,7 +443,7 @@ worker thread, potentially heap addresses.
 
 ### Primitive
 
-Uninitialized stack read — pointers, request fragments, session state.
+Uninitialized stack bytes in the response; their contents vary.
 
 ### Combines with
 
@@ -498,36 +501,35 @@ void worker_loop() {
 }
 ```
 
-The queue entry owns a raw pointer. When `install_log_sink` runs, any
-record queued in the last 250 ms suddenly points at freed memory. The
-worker's `entry.sink->write(entry.record)` is a virtual call: it reads
-the vtable pointer from `*entry.sink`. If nothing has reclaimed the
-chunk yet, the read succeeds and dispatch works — the UAF is silent.
-If challenge 09 has reclaimed that chunk with a chosen size class and
-chosen bytes, the first 8 bytes of the reclaiming allocation *are*
-the vtable pointer, and dispatch jumps wherever they say. The fix is
+The queue entry owns a raw pointer. When `install_log_sink` runs, queued
+records may point at freed memory. The worker later calls a virtual
+method through that pointer. Whether this crashes or can be redirected
+depends on allocator reuse, timing, and mitigations. Challenge 09 offers
+another heap corruption primitive, but the tests do not show it
+reclaiming the freed sink or controlling a virtual call. The fix is
 shared ownership (`std::shared_ptr<LogSink>` in the queue) or
 draining the queue before deleting a sink.
 
 ### Hints
 
 1. The record captures the sink pointer at enqueue time.
-2. You have ~250 ms between the delete and the dispatch.
-3. To land a fake vtable, you need to reclaim the freed chunk with
-   chosen bytes. See 09.
+2. Records wait at least 250 ms after enqueue before dispatch; the
+   interval between deletion and dispatch varies.
+3. Investigate allocator reuse if exploring a chain with 09.
 
 ### Primitive
 
-Virtual call through a dangling vtable → RIP control once the freed
-chunk is reclaimed.
+Virtual call through a dangling pointer; a crash is demonstrable under
+ASan. Code execution is not established by the regression test.
 
 ### Combines with
 
-Needs a leak (01 / 03 / 07) for addresses and 09 to reclaim the chunk.
+09 may help with heap manipulation; 01 / 03 / 07 may disclose addresses.
 
 ### Regression test
 
-`tests/exploit/test_uaf_logger.py` (hard crash under `--asan`).
+`tests/exploit/test_uaf_logger.py` (requires ASan and checks for a
+heap-use-after-free report).
 
 ---
 
@@ -587,9 +589,9 @@ decode_status_param(status_pos, status_msg);    // <-- writes past the estimate
 The estimator and decoder disagree on malformed escapes. `%GZ`: the
 estimator counts 1, the decoder writes 3. 200 copies of `%GZ` sizes
 the allocation to 201 bytes but decodes to 600 bytes on the wire.
-Because the attacker picks the size class (chosen by well-formed
-prefix bytes) *and* the overflowing bytes, this is a heap-grooming
-primitive suitable for fake-vtable construction.
+The input influences the allocation size and bytes written past it.
+Turning that corruption into a fake vtable requires additional,
+unverified allocator and layout conditions.
 
 ### Hints
 
@@ -599,12 +601,11 @@ primitive suitable for fake-vtable construction.
 
 ### Primitive
 
-Heap overflow with fully controlled size class and contents. Suitable
-for building a fake vtable pointer.
+Heap overflow with attacker-influenced allocation size and contents.
 
 ### Combines with
 
-The groom step of 08's chain.
+A possible heap corruption input for investigating 08.
 
 ### Regression test
 
@@ -646,13 +647,12 @@ if (file_buffer) {
 }
 ```
 
-`Content-Length: 4294967232` and `X-Filename-Length: 64` sum with the
-64-byte header to `0` mod 2³². `malloc(0)` returns a small allocation
-(typically 16-24 bytes on glibc), then `recv` writes up to 4 GB into
-it starting at offset 64. Two things make this exploitable: the sum
-is unchecked before allocation, and the write uses the *pre-wrap*
-lengths. Same class of bug as 09, but the wrap chooses the size —
-less precise, larger overflow.
+`Content-Length: 4294967168` and `X-Filename-Length: 64` sum with the
+64-byte header to `0` mod 2³². A non-null `malloc(0)` result points
+to an allocation too small for the immediate 64-byte `memcpy`. The
+subsequent `recv` uses the original, unwrapped content length, though
+the actual bytes received depend on what remains on the socket. The
+unchecked sum causes the overflow before a large body is needed.
 
 ### Hints
 
@@ -661,7 +661,8 @@ less precise, larger overflow.
 
 ### Primitive
 
-Bulk heap overflow.
+Heap overflow from the header copy, with a potentially larger write
+from `recv` if additional body bytes arrive.
 
 ### Combines with
 
@@ -734,7 +735,8 @@ session.
 
 ### Primitive
 
-Unauthenticated command execution via `/cgi-bin/*`.
+Command execution through an anonymously reachable `/cgi-bin/*` route
+after an authenticated user creates and retags the rule.
 
 ### Combines with
 
@@ -773,19 +775,19 @@ strcpy(out.clean_path, path_with_query);
 copies until the source NUL, so any path longer than 199 bytes
 overwrites whatever the compiler placed after `clean_path` — saved
 frame pointer, saved return address, adjacent locals. The 1024-byte
-`recv()` cap in the accept loop is the real bound on your payload
-size in HTTP mode; `--fuzz` mode reads from stdin without that cap
-and lets you smash bigger.
+request buffer in the accept loop bounds the payload to 1023 bytes
+in HTTP mode. `--fuzz` mode also reads at most 1023 bytes from
+stdin, so it does not permit a larger payload.
 
 ### Hints
 
 1. What's the server's `recv()` cap?
-2. `--fuzz` mode drives the parser from stdin without the network cap.
+2. Both HTTP and `--fuzz` mode limit the raw input to 1023 bytes.
 
 ### Primitive
 
-RIP control on the default build. ROP on a hardened build if paired
-with a leak.
+Stack corruption, with a possible control-flow hijack depending on
+stack layout and build mitigations.
 
 ### Combines with
 
@@ -807,8 +809,8 @@ addresses.
 `/admin/deploy_site` extracts an uploaded ZIP into `serve/deploy/` and
 serves the result at `/deploy/`. Output paths are built by
 concatenating the deploy dir with each entry's filename with no
-validation. Entries named `../../../../tmp/evil.sh` land wherever you
-want.
+validation. Entries containing enough `../` segments can escape to
+paths writable by the server user.
 
 ### Endpoint
 
@@ -836,8 +838,10 @@ if (file_data) {
 `filename` comes from the ZIP central directory — an attacker controls
 it end-to-end. `snprintf("%s/%s", deploy_dir, "../../../../tmp/x")`
 produces `serve/deploy/../../../../tmp/x`, and the OS resolves the
-`..` segments during `open(2)`. Writing arbitrary content to arbitrary
-paths as the server user is the primitive. Web-facing consequences:
+`..` segments during `open(2)`. The request header must fit in the
+1023-byte input buffer, while the deploy handler reads the declared ZIP
+body separately, up to its 10 MB limit. The primitive is a write to
+any resolvable path the server user may modify. Consequences:
 overwrite `serve/index.html` for defacement, drop a file at
 `/tmp/dvws_cgi_<pid>` and race 06 for RCE. The fix is to canonicalize
 each output path and reject anything that doesn't stay under
@@ -851,8 +855,8 @@ each output path and reject anything that doesn't stay under
 
 ### Primitive
 
-Arbitrary file write, chosen path and content, wherever the server
-user has permission.
+File write to a chosen path the server user may modify, using a ZIP
+archive of up to 10 MB.
 
 ### Combines with
 
@@ -867,14 +871,14 @@ chain into 06 for RCE, or overwrite files under `serve/` for defacement.
 
 <a id="challenge-13"></a>
 
-## 13 · Global Buffer Overflow — argv (CWE-121)
+## 13 · Global Buffer Overflow — argv (CWE-120)
 
 ### Scenario
 
-`main()` `strcpy`s `argv[1]` into the 200-byte global `SERVER_DIR`.
-Destination sits in `.bss`, so this is adjacent-global corruption
-rather than a saved-return-address smash. Damage depends on what the
-linker put next to `SERVER_DIR`.
+`main()` copies `argv[1]` into the 200-byte `server_dir` field of the
+global `g_config` object with `strcpy`. An overlong argument first
+corrupts later fields in that object; a longer one can extend beyond
+it into adjacent global storage. This is not a stack overflow.
 
 ### Endpoint
 
@@ -898,23 +902,20 @@ extern ServerConfig g_config;
 strcpy(g_config.server_dir, argv[1]);       // no length check
 ```
 
-`g_config` lives in `.bss` alongside other globals — the session map,
-the log sink pointer, OpenSSL state. Overrunning `server_dir[200]`
-corrupts whatever the linker placed next; the actual layout depends on
-build order and is inspectable in the link map. Any later `strcat`
-onto `server_dir` (e.g. inside the static-file handler) inherits the
-corruption and extends it. Not remotely reachable — the user has to
-launch the process — but a useful demo of `.bss` overflow mechanics.
+`g_config` is a global `ServerConfig`, and `server_dir` is its first
+field. The next fields are corrupted before any separate global object;
+which other objects could be reached depends on the binary's layout.
+This requires control of the process's launch arguments, so it is not
+network-reachable.
 
 ### Hints
 
-1. Check the link map for globals adjacent to `SERVER_DIR`.
-2. Anything the server later `strcat`s onto `SERVER_DIR` inherits the
-   corruption.
+1. Inspect the fields after `server_dir` in `ServerConfig`.
+2. Check the binary layout before assuming which separate global is next.
 
 ### Primitive
 
-Adjacent-global corruption.
+Global struct field overflow from a local launch argument.
 
 ### Regression test
 

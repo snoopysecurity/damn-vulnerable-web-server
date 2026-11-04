@@ -56,6 +56,8 @@ byte-for-byte intact:
 
 - **Methods** — `GET`, `POST` and `HEAD` are served. Anything else gets
   `405 Method Not Allowed` + `Allow:`; malformed request lines get `400`.
+- **Uploads** — request headers fit in a 1024-byte buffer; the deploy
+  handler reads ZIP bodies up to 10 MB from the socket.
 - **Directories** — `DirectoryIndex` (`index.html`),
   trailing-slash `301` redirects, and nginx-style autoindex listings for
   directories without an index document.
@@ -106,25 +108,18 @@ curl -i -u admin:admin http://localhost:8081/admin/   # admin dashboard
 
 ## Regression suite
 
-Prove every intentional vuln still fires — useful when hacking on the
-server or grading a proposed patch:
+Check the observable behavior of the intentional vulnerabilities when
+hacking on the server or grading a proposed patch:
 
 ```bash
 python3 tests/exploit/run_all.py           # against the default build
-python3 tests/exploit/run_all.py --asan    # ASan build (see note)
+python3 tests/exploit/run_all.py --asan    # rebuild with ASan, then run
 ```
 
-Expected output: `15/15 checks passed.` The suite has 14 vulnerability
-regression tests and one receive-truncation liveness check.
-
-> Note: `--asan` only (re)builds when `build/damn_vulnerable_web_server`
-> is missing — it will not replace an existing default build. For a real
-> ASan pass, reconfigure `build/` first (this leaves it configured for
-> ASan; rebuild without the flag to go back):
-> ```bash
-> rm -rf build && cmake -S . -B build -DENABLE_ASAN=ON && cmake --build build -j
-> python3 tests/exploit/run_all.py
-> ```
+The suite has 14 vulnerability checks and one receive-buffer check.
+The UAF and two heap-overflow checks are reported as skipped without
+ASan. `--asan` reconfigures and rebuilds the existing `build/` directory;
+reconfigure with `-DENABLE_ASAN=OFF` to return to an ordinary build.
 
 ## Fuzzing with AFL++
 

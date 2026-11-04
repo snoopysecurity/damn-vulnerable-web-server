@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -101,7 +102,7 @@ void deploy_site(int client_socket, const HttpRequest& req) {
 
     const size_t body_offset = static_cast<size_t>(body_start - req.raw);
     const size_t available_body = body_offset <= req.raw_size ? req.raw_size - body_offset : 0;
-    if (body_offset > req.raw_size || content_len > available_body) {
+    if (body_offset > req.raw_size) {
         http::send_json(client_socket,
                        "{\"status\": \"error\", \"message\": \"Incomplete request body.\"}",
                        "", head_only);
@@ -117,7 +118,20 @@ void deploy_site(int client_socket, const HttpRequest& req) {
         return;
     }
     
-    memcpy(zip_data, body_start, content_len);
+    size_t copied = available_body < content_len ? available_body : content_len;
+    memcpy(zip_data, body_start, copied);
+    while (copied < content_len) {
+        ssize_t n = recv(client_socket, zip_data + copied, content_len - copied, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            free(zip_data);
+            http::send_json(client_socket,
+                           "{\"status\": \"error\", \"message\": \"Incomplete request body.\"}",
+                           "", head_only);
+            return;
+        }
+        copied += static_cast<size_t>(n);
+    }
     
     // Build deployment directory path
     char deploy_dir[512];
@@ -128,9 +142,11 @@ void deploy_site(int client_socket, const HttpRequest& req) {
     mz_zip_archive zip{};
     
     fprintf(stderr, "[deploy] Initializing ZIP reader with %zu bytes\n", content_len);
-    fprintf(stderr, "[deploy] First 4 bytes: %02x %02x %02x %02x\n", 
-            (unsigned char)zip_data[0], (unsigned char)zip_data[1],
-            (unsigned char)zip_data[2], (unsigned char)zip_data[3]);
+    if (content_len >= 4) {
+        fprintf(stderr, "[deploy] First 4 bytes: %02x %02x %02x %02x\n",
+                (unsigned char)zip_data[0], (unsigned char)zip_data[1],
+                (unsigned char)zip_data[2], (unsigned char)zip_data[3]);
+    }
     
     mz_bool status = mz_zip_reader_init_mem(&zip, zip_data, content_len, 0);
     if (!status) {

@@ -37,7 +37,7 @@ this server intentionally ignores them.
 
 | Layer                | Wrong in DVWS                                      | Right in production                                                        |
 |----------------------|----------------------------------------------------|----------------------------------------------------------------------------|
-| Request buffer       | fixed 1024 recv into stack                         | streaming parser with hard byte limit and slow-loris timeouts              |
+| Request buffer       | 1024-byte header buffer; deploy reads up to 10 MB | streaming parser with hard byte limit and slow-loris timeouts              |
 | Path parsing         | `strcpy` into fixed buffer                         | length-checked copy + rejection on overflow                                |
 | Path canonicalization| check lexical path, canonicalize after          | canonicalize first, then prefix check on the canonical result              |
 | Shell interop        | `popen("grep ... " + quoted_input)`               | never; use `execve`/`posix_spawn` with argument vectors                    |

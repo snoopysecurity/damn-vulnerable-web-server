@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <csignal>
 
@@ -137,17 +138,30 @@ int main(int argc, char* argv[]) {
 
         // Off-load to a worker. The worker owns closing client_socket.
         pool.submit([client_socket] {
+            // Bound time spent waiting for the rest of a request header or
+            // an upload body; deploy_site() reads its body from this socket.
+            timeval receive_timeout{5, 0};
+            setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO,
+                       &receive_timeout, sizeof(receive_timeout));
             char request[MAX_REQUEST_SIZE];
             memset(request, 0, sizeof(request));
-            // Leave one byte for the trailing NUL so parse()'s
-            // C-string operations stay in bounds when the client sends
-            // >= MAX_REQUEST_SIZE bytes.
-            int recv_result = recv(client_socket, request, sizeof(request) - 1, 0);
-            if (recv_result <= 0) {
-                close(client_socket);
-                return;
+            size_t received = 0;
+            // TCP may split headers across reads. Leave room for a NUL
+            // because the legacy request parser uses C-string operations.
+            while (strstr(request, "\r\n\r\n") == nullptr) {
+                if (received == sizeof(request) - 1) {
+                    close(client_socket);
+                    return;
+                }
+                ssize_t n = recv(client_socket, request + received,
+                                 sizeof(request) - 1 - received, 0);
+                if (n <= 0) {
+                    close(client_socket);
+                    return;
+                }
+                received += static_cast<size_t>(n);
             }
-            dispatch(client_socket, request, static_cast<size_t>(recv_result));
+            dispatch(client_socket, request, received);
         });
     }
 
